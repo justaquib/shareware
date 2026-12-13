@@ -48,6 +48,31 @@ Enable the Drive API in your Google Cloud project and add your app’s origin
 Other sources on the home page: paste a Drive share link, a **direct video
 URL** hosted anywhere (`.mp4`, `.webm`, `.m3u8`…), or play a local file solo.
 
+## Two sections
+
+The home page has two sections (selector under the hero):
+
+1. **Join Watch Party** (default, the original app) — connect Drive or paste a
+   link, create a room, share the QR, and watch together in sync.
+2. **Download Video** — save a video from any link to this device:
+   - Google Drive share links (public, or private via your connected Drive token)
+   - Direct media URLs (.mp4/.webm/.mov/…)
+   - HLS `.m3u8` streams — merged server-side into a single `.ts` file
+   - “Download from your Drive” — the same folder browser, in download mode
+
+   Flow: paste link → server probes it (`/api/download…?info=1`) → ready card
+   shows filename/size/duration → download with progress (or a native browser
+   download for very large files). YouTube/Vimeo-style page links are rejected
+   politely (they’re watch pages, not files). If the server is offline, the UI
+   falls back to a direct browser download from the source.
+
+Server download endpoints (streamed, attachment disposition):
+
+```
+GET /api/download/:fileId(?access_token=)(&info=1)
+GET /api/download?url=<encoded>(&info=1)
+```
+
 ## How smooth streaming works
 
 | Mode | What it is |
@@ -86,6 +111,7 @@ src/components/GoogleDriveBrowser.tsx  Drive connect/setup dialog + folder/video
 src/hooks/useGoogleDrive.ts      GIS OAuth token state (sessionStorage, auto-expiry)
 src/lib/googleDrive.ts           GIS loader, Drive API v3 listing/search
 src/components/ChatPanel.tsx     Room chat + reactions
+src/components/DownloadVideo.tsx Download-from-any-link UI (probe, progress, Drive picker)
 src/components/ui/               shadcn/ui components (Radix primitives)
 src/hooks/useWatchParty.ts       WebSocket client: presence, chat, reconnect, latency
 src/lib/drive.ts                 Drive link parsing, stream/preview/direct URLs, room codes

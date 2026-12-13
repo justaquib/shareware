@@ -11,7 +11,10 @@
 //   WS  /ws?room=CODE&name=NAME   Watch-party rooms (play/pause/seek sync, chat, reactions)
 
 import http from 'node:http'
+import { spawn } from 'node:child_process'
 import { createReadStream, existsSync, statSync } from 'node:fs'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer, WebSocket } from 'ws'
@@ -129,6 +132,474 @@ async function handleMeta(res, fileId) {
 }
 
 // ---------------------------------------------------------------------------
+// Download Video: Drive files, direct media URLs, and HLS streams.
+//   GET /api/download/:fileId(?access_token=)         -> attachment stream
+//   GET /api/download/:fileId?info=1                  -> JSON metadata
+//   GET /api/download?url=<encoded>[&info=1]          -> same for any http(s) URL
+// HLS playlists are downloaded segment-by-segment and concatenated into a
+// single .ts file (playable in VLC/QuickTime/mpv) streamed to the browser.
+// ---------------------------------------------------------------------------
+function sanitizeFilename(name, fallback = 'video') {
+  const clean = String(name || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180)
+  return clean || fallback
+}
+function filenameFromDisposition(h) {
+  if (!h) return null
+  const star = h.match(/filename\*=UTF-8''([^;]+)/i)
+  if (star) { try { return decodeURIComponent(star[1]) } catch { /* fall through */ } }
+  const plain = h.match(/filename="?([^";]+)"?/i)
+  return plain?.[1] ?? null
+}
+function extFromMime(mime) {
+  const map = { 'video/mp4': '.mp4', 'video/webm': '.webm', 'video/quicktime': '.mov', 'video/x-matroska': '.mkv', 'video/x-m4v': '.m4v', 'video/mp2t': '.ts', 'application/octet-stream': '.mp4' }
+  return map[mime] || ''
+}
+function attachmentDisposition(filename) {
+  const safe = sanitizeFilename(filename)
+  return `attachment; filename="${safe.replace(/"/g, '')}"; filename*=UTF-8''${encodeURIComponent(safe)}`
+}
+function parseTotalSize(headers) {
+  const cr = headers.get('content-range')
+  const m = cr?.match(/\/(\d+)\s*$/)
+  if (m) return Number(m[1])
+  const cl = headers.get('content-length')
+  return cl ? Number(cl) : undefined
+}
+function guardDownloadUrl(raw) {
+  let u
+  try { u = new URL(raw) } catch { return { error: 'Invalid URL' } }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { error: 'Only http(s) links are supported' }
+  const host = u.hostname.toLowerCase()
+  // Block cloud metadata endpoints; private LAN hosts are allowed (user's own media server).
+  if (host === '169.254.169.254' || host === 'metadata.google.internal' || host === '100.100.100.200') {
+    return { error: 'That host is not allowed' }
+  }
+  return { url: u }
+}
+function parseHlsPlaylist(text, baseUrl) {
+  const lines = text.split(/\r?\n/).map((s) => s.trim())
+  let bestVariant = null
+  let bestBandwidth = -1
+  let durationSec = 0
+  const segments = []
+  let mapUri = null
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (line.startsWith('#EXT-X-STREAM-INF:')) {
+      const bw = Number(line.match(/BANDWIDTH=(\d+)/)?.[1] || 0)
+      const uri = lines.slice(i + 1).find((l) => l && !l.startsWith('#'))
+      if (uri && bw > bestBandwidth) { bestBandwidth = bw; bestVariant = uri }
+    } else if (line.startsWith('#EXTINF:')) {
+      durationSec += Number(line.slice(8).split(',')[0]) || 0
+    } else if (line.startsWith('#EXT-X-MAP:')) {
+      const uri = line.match(/URI="([^"]+)"/)?.[1]
+      if (uri) mapUri = uri
+    } else if (line && !line.startsWith('#')) {
+      segments.push(line)
+    }
+  }
+  if (bestVariant) return { master: true, variantUrl: new URL(bestVariant, baseUrl).toString() }
+  const resolved = segments.map((s) => new URL(s, baseUrl).toString())
+  if (mapUri) resolved.unshift(new URL(mapUri, baseUrl).toString())
+  return { master: false, segments: resolved, durationSec }
+}
+async function resolveHls(rawUrl) {
+  // Fetch playlist(s), following master -> media playlist (max 3 hops).
+  let current = rawUrl
+  for (let hop = 0; hop < 3; hop++) {
+    const resp = await fetch(current, { redirect: 'follow' })
+    if (!resp.ok) throw new Error(`Playlist returned ${resp.status}`)
+    const text = await resp.text()
+    if (!text.startsWith('#EXTM3U')) throw new Error('That URL is not an HLS playlist')
+    const parsed = parseHlsPlaylist(text, resp.url || current)
+    if (!parsed.master) return { mediaUrl: resp.url || current, segments: parsed.segments, durationSec: parsed.durationSec }
+    current = parsed.variantUrl
+  }
+  throw new Error('Could not resolve HLS playlist (too many nested masters)')
+}
+function baseNameFromUrl(rawUrl, fallbackExt = '') {
+  try {
+    const u = new URL(rawUrl)
+    const last = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '')
+    if (last && last.includes('.')) return sanitizeFilename(last)
+    return sanitizeFilename(last || 'video') + fallbackExt
+  } catch { return 'video' + fallbackExt }
+}
+async function pipeBody(body, res) {
+  for await (const chunk of body) res.write(chunk)
+  res.end()
+}
+
+async function handleDownloadDrive(req, res, fileId, url) {
+  if (!FILE_ID_RE.test(fileId)) return json(res, 400, { error: 'Invalid Drive file id' })
+  const rawToken = url.searchParams.get('access_token') || ''
+  const accessToken = /^[-\w.]{20,2048}$/.test(rawToken) ? rawToken : ''
+  const infoOnly = url.searchParams.get('info') === '1'
+  try {
+    const upstream = await driveDownloadResponse(fileId, infoOnly ? 'bytes=0-0' : req.headers.range, accessToken)
+    if (!upstream.ok && upstream.status !== 206) {
+      const hint = accessToken && upstream.status === 401
+        ? 'Google rejected your sign-in token (it may have expired) — reconnect Google Drive and try again.'
+        : 'Make sure the file is shared as "Anyone with the link", or connect the Drive account that owns it.'
+      return json(res, upstream.status === 404 ? 404 : 502, { error: `Drive upstream returned ${upstream.status}. ${hint}` })
+    }
+    const contentType = upstream.headers.get('content-type') || 'video/mp4'
+    let filename = filenameFromDisposition(upstream.headers.get('content-disposition'))
+    if (!filename && API_KEY && !accessToken) {
+      try {
+        const meta = await (await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?fields=name&key=${API_KEY}`)).json()
+        if (meta?.name) filename = meta.name
+      } catch { /* fallback below */ }
+    }
+    if (!filename) filename = `drive-${fileId}${extFromMime(contentType) || '.mp4'}`
+    filename = sanitizeFilename(filename, `drive-${fileId}.mp4`)
+    if (infoOnly) {
+      if (upstream.body) { try { await upstream.body.cancel() } catch { /* noop */ } }
+      return json(res, 200, { type: 'file', filename, size: parseTotalSize(upstream.headers), contentType })
+    }
+    res.writeHead(200, {
+      'content-type': contentType,
+      'content-disposition': attachmentDisposition(filename),
+      ...(upstream.headers.get('content-length') && upstream.status === 200 ? { 'content-length': upstream.headers.get('content-length') } : {}),
+      'access-control-allow-origin': '*',
+      'cache-control': accessToken ? 'private, no-store' : 'private, no-cache',
+    })
+    if (!upstream.body) return res.end()
+    await pipeBody(upstream.body, res)
+  } catch (err) {
+    if (!res.headersSent) json(res, 502, { error: `Download failed: ${err.message}` })
+    else res.destroy(err)
+  }
+}
+
+async function handleDownloadUrl(req, res, url) {
+  const guarded = guardDownloadUrl(url.searchParams.get('url') || '')
+  if (guarded.error) return json(res, 400, { error: guarded.error })
+  const target = guarded.url.toString()
+  const infoOnly = url.searchParams.get('info') === '1'
+  const isHlsByName = /\.m3u8($|\?)/i.test(target)
+  try {
+    if (isHlsByName) {
+      const hls = await resolveHls(target)
+      const filename = baseNameFromUrl(target).replace(/\.m3u8$/i, '') + '.ts'
+      if (infoOnly) return json(res, 200, { type: 'hls', filename: sanitizeFilename(filename), segments: hls.segments.length, durationSec: Math.round(hls.durationSec) })
+      res.writeHead(200, {
+        'content-type': 'video/mp2t',
+        'content-disposition': attachmentDisposition(filename),
+        'access-control-allow-origin': '*',
+        'cache-control': 'private, no-cache',
+      })
+      for (const segUrl of hls.segments) {
+        const seg = await fetch(segUrl, { redirect: 'follow' })
+        if (!seg.ok || !seg.body) continue
+        for await (const chunk of seg.body) res.write(chunk)
+      }
+      return res.end()
+    }
+
+    if (infoOnly) {
+      const upstream = await fetch(target, { redirect: 'follow', headers: { range: 'bytes=0-2047' } })
+      if (!upstream.ok && upstream.status !== 206) return json(res, upstream.status === 404 ? 404 : 502, { error: `That link returned HTTP ${upstream.status}` })
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream'
+      // Peek at the first bytes: an HLS playlist served without .m3u8 extension
+      let headText = ''
+      if (upstream.body) {
+        const reader = upstream.body.getReader()
+        const first = await reader.read()
+        if (first.value) headText = new TextDecoder().decode(first.value.slice(0, 64))
+        try { await reader.cancel() } catch { /* noop */ }
+      }
+      if (headText.startsWith('#EXTM3U') || contentType.includes('mpegurl')) {
+        const hls = await resolveHls(target)
+        const filename = baseNameFromUrl(target).replace(/\.m3u8$/i, '') + '.ts'
+        return json(res, 200, { type: 'hls', filename: sanitizeFilename(filename), segments: hls.segments.length, durationSec: Math.round(hls.durationSec) })
+      }
+      if (contentType.includes('text/html')) {
+        return json(res, 422, { error: 'That link returned a web page, not a video file. Paste the direct media file URL (.mp4/.webm/.m3u8) or a Drive share link.' })
+      }
+      let filename = filenameFromDisposition(upstream.headers.get('content-disposition'))
+      if (!filename) filename = baseNameFromUrl(target, extFromMime(contentType))
+      return json(res, 200, { type: 'file', filename: sanitizeFilename(filename), size: parseTotalSize(upstream.headers), contentType })
+    }
+
+    const upstream = await fetch(target, { redirect: 'follow', headers: req.headers.range ? { range: req.headers.range } : {} })
+    if (!upstream.ok && upstream.status !== 206) return json(res, upstream.status === 404 ? 404 : 502, { error: `That link returned HTTP ${upstream.status}` })
+    const contentType = upstream.headers.get('content-type') || 'application/octet-stream'
+    if (contentType.includes('mpegurl') || /\.m3u8($|\?)/i.test(upstream.url || target)) {
+      // Redirect landed on a playlist despite the original name — treat as HLS.
+      const hls = await resolveHls(upstream.url || target)
+      const filename = baseNameFromUrl(target).replace(/\.m3u8$/i, '') + '.ts'
+      res.writeHead(200, { 'content-type': 'video/mp2t', 'content-disposition': attachmentDisposition(filename), 'access-control-allow-origin': '*', 'cache-control': 'private, no-cache' })
+      for (const segUrl of hls.segments) {
+        const seg = await fetch(segUrl, { redirect: 'follow' })
+        if (!seg.ok || !seg.body) continue
+        for await (const chunk of seg.body) res.write(chunk)
+      }
+      return res.end()
+    }
+    let filename = filenameFromDisposition(upstream.headers.get('content-disposition')) || baseNameFromUrl(target, extFromMime(contentType))
+    res.writeHead(upstream.status === 206 ? 200 : upstream.status, {
+      'content-type': contentType,
+      'content-disposition': attachmentDisposition(sanitizeFilename(filename)),
+      ...(upstream.headers.get('content-length') && upstream.status === 200 ? { 'content-length': upstream.headers.get('content-length') } : {}),
+      'access-control-allow-origin': '*',
+      'cache-control': 'private, no-cache',
+    })
+    if (!upstream.body) return res.end()
+    await pipeBody(upstream.body, res)
+  } catch (err) {
+    if (!res.headersSent) json(res, 502, { error: `Download failed: ${err.message}` })
+    else res.destroy(err)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Download Video: whole-site downloads via yt-dlp (YouTube, Vimeo, …).
+//   GET /api/download/site?url=<encoded>&info=1            -> JSON info + format options
+//   GET /api/download/site?url=<encoded>&format=720|1080|audio|mp3&title=<title>
+// yt-dlp merges/downloads into a temp file (real MP4 via ffmpeg), then we
+// stream it to the browser and delete it. Requires `yt-dlp` (and ffmpeg for
+// merging) on the server PATH; override binary with YTDLP_PATH.
+// Only download content you own or have permission to download.
+// ---------------------------------------------------------------------------
+const YTDLP_BIN = process.env.YTDLP_PATH || 'yt-dlp'
+const SITE_FORMAT_SELECTORS = {
+  '720': 'bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/best[height<=720]/best',
+  '1080': 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/best[height<=1080]/best',
+  audio: 'ba[ext=m4a]/ba/best',
+  mp3: 'ba[ext=m4a]/ba/best',
+}
+let activeSiteDownloads = 0
+const MAX_CONCURRENT_SITE_DOWNLOADS = 2
+
+function ytdlpMissingError() {
+  return 'yt-dlp is not installed on the server. Install it with `brew install yt-dlp` (macOS) or `pip install yt-dlp`, make sure ffmpeg is available, then restart the server.'
+}
+function lastYtdlpError(stderrText) {
+  const lines = String(stderrText || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  const errLines = lines.filter((l) => /^(ERROR|WARNING:.*\[extractor\]|Unable|error)/i.test(l))
+  const pick = errLines[errLines.length - 1] || lines[lines.length - 1] || 'yt-dlp failed'
+  return pick.replace(/^ERROR:\s*/i, '').slice(0, 300)
+}
+function runYtdlpJson(target) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(YTDLP_BIN, ['-j', '--no-warnings', '--no-playlist', '--', target], { stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    let err = ''
+    let done = false
+    const timer = setTimeout(() => { if (!done) { done = true; proc.kill('SIGTERM'); reject(new Error('yt-dlp timed out while reading the page. Try again.')) } }, 90_000)
+    proc.stdout.on('data', (c) => { out += c; if (out.length > 25_000_000) { proc.kill('SIGTERM') } })
+    proc.stderr.on('data', (c) => { err += c })
+    proc.on('error', (e) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      reject(e.code === 'ENOENT' ? new Error('YTDLP_MISSING') : e)
+    })
+    proc.on('close', (code) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (code !== 0) return reject(new Error(lastYtdlpError(err)))
+      try { resolve(JSON.parse(out)) } catch { reject(new Error('Could not parse video info from that page.')) }
+    })
+  })
+}
+function sitePlatformLabel(hostname, extractor) {
+  const h = (hostname || '').replace(/^www\./, '')
+  if (h.includes('youtube') || h === 'youtu.be') return 'YouTube'
+  if (h.includes('vimeo')) return 'Vimeo'
+  if (h.includes('dailymotion')) return 'Dailymotion'
+  if (h.includes('twitch')) return 'Twitch'
+  return extractor || h
+}
+function siteFormatOptions(formats) {
+  const list = (formats || []).filter((f) => f && f.url)
+  const vids = list.filter((f) => f.vcodec && f.vcodec !== 'none')
+  const audOnly = list.filter((f) => f.acodec && f.acodec !== 'none' && (!f.vcodec || f.vcodec === 'none'))
+  const sizeOf = (f) => Number(f?.filesize || f?.filesize_approx || 0) || undefined
+  const bestVid = (maxH) => {
+    const pool = vids.filter((f) => (f.height || 0) <= maxH)
+    const mp4 = pool.filter((f) => f.ext === 'mp4')
+    const src = mp4.length ? mp4 : pool
+    return src.sort((a, b) => ((b.height || 0) - (a.height || 0)) || ((sizeOf(b) || 0) - (sizeOf(a) || 0)))[0]
+  }
+  const bestAud = audOnly.find((f) => f.ext === 'm4a') || audOnly[0]
+  const options = []
+  for (const [id, label] of [['1080', 'MP4 · up to 1080p'], ['720', 'MP4 · up to 720p']]) {
+    const v = bestVid(Number(id))
+    if (!v) continue
+    const size = (sizeOf(v) || 0) + (v.acodec && v.acodec !== 'none' ? 0 : (sizeOf(bestAud) || 0))
+    options.push({ id, label, ext: 'mp4', size: size || undefined })
+  }
+  if (bestAud || list.length) {
+    options.push({ id: 'audio', label: 'Audio · M4A', ext: 'm4a', size: sizeOf(bestAud) })
+    options.push({ id: 'mp3', label: 'MP3 audio', ext: 'mp3', size: sizeOf(bestAud) })
+  }
+  return options
+}
+
+const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg'
+const FFPROBE_BIN = process.env.FFPROBE_PATH || 'ffprobe'
+
+// Many sites (Instagram, YouTube AV1, …) only offer VP9/AV1/HEVC video, which
+// Safari/QuickTime/many players cannot decode inside an MP4 — the file then
+// plays audio only. Probe the downloaded file and, unless it is already
+// H.264, transcode it to a universally playable H.264 + AAC MP4.
+function probeVideoCodec(file) {
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (v) => { if (!done) { done = true; resolve(v) } }
+    let proc
+    try {
+      proc = spawn(FFPROBE_BIN, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name', '-of', 'json', file], { stdio: ['ignore', 'pipe', 'ignore'] })
+    } catch { return finish(null) }
+    let out = ''
+    proc.stdout.on('data', (c) => { out += c })
+    proc.on('error', () => finish(null))
+    proc.on('close', () => {
+      try { finish(JSON.parse(out)?.streams?.[0]?.codec_name || null) } catch { finish(null) }
+    })
+  })
+}
+
+function transcodeVideoToH264(src, dest, registerProc) {
+  return new Promise((resolve, reject) => {
+    const args = ['-y', '-i', src, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', dest]
+    const proc = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    if (registerProc) registerProc(proc)
+    let errText = ''
+    proc.stderr.on('data', (c) => { errText += c; if (errText.length > 200_000) errText = errText.slice(-100_000) })
+    proc.on('error', reject)
+    proc.on('close', (code) => (code === 0 ? resolve(dest) : reject(new Error(`ffmpeg transcode failed (exit ${code})`))))
+  })
+}
+
+async function handleDownloadSite(req, res, url) {
+  const guarded = guardDownloadUrl(url.searchParams.get('url') || '')
+  if (guarded.error) return json(res, 400, { error: guarded.error })
+  const target = guarded.url.toString()
+  const infoOnly = url.searchParams.get('info') === '1'
+
+  if (infoOnly) {
+    let info
+    try {
+      info = await runYtdlpJson(target)
+    } catch (e) {
+      if (e.message === 'YTDLP_MISSING') return json(res, 501, { error: ytdlpMissingError(), code: 'YTDLP_MISSING' })
+      return json(res, 422, { error: `Could not read that page: ${e.message}` })
+    }
+    const options = siteFormatOptions(info.formats)
+    if (!options.length) return json(res, 422, { error: 'No downloadable video/audio formats were found on that page.' })
+    const title = sanitizeFilename(info.title || 'video')
+    return json(res, 200, {
+      type: 'site',
+      platform: sitePlatformLabel(guarded.url.hostname, info.extractor),
+      title,
+      filename: `${title}.mp4`,
+      thumbnail: info.thumbnail || undefined,
+      durationSec: info.duration ? Math.round(info.duration) : undefined,
+      options,
+    })
+  }
+
+  // ---- Download: yt-dlp into a temp file, then stream it to the browser ----
+  if (activeSiteDownloads >= MAX_CONCURRENT_SITE_DOWNLOADS) {
+    return json(res, 429, { error: 'The server is busy downloading another video — try again in a moment.' })
+  }
+  const formatId = SITE_FORMAT_SELECTORS[url.searchParams.get('format') || '720'] ? (url.searchParams.get('format') || '720') : '720'
+  const isAudio = formatId === 'audio' || formatId === 'mp3'
+  const audioFormat = formatId === 'mp3' ? 'mp3' : 'm4a'
+  const title = sanitizeFilename(url.searchParams.get('title') || 'video')
+  activeSiteDownloads++
+  let released = false
+  const release = () => { if (!released) { released = true; activeSiteDownloads = Math.max(0, activeSiteDownloads - 1) } }
+  let tmpDir = null
+  let proc = null
+  let clientGone = false
+  const cleanup = async () => {
+    if (proc && !proc.killed) { try { proc.kill('SIGTERM') } catch { /* noop */ } }
+    if (tmpDir) { try { await rm(tmpDir, { recursive: true, force: true }) } catch { /* noop */ } tmpDir = null }
+  }
+  res.on('close', () => {
+    clientGone = true
+    release()
+    void cleanup()
+  })
+  try {
+    tmpDir = await mkdtemp(join(tmpdir(), 'shareware-dl-'))
+    const outTemplate = join(tmpDir, 'media.%(ext)s')
+    const args = ['--no-warnings', '--no-progress', '--no-playlist', '-f', SITE_FORMAT_SELECTORS[formatId], '-o', outTemplate]
+    if (isAudio) args.push('-x', '--audio-format', audioFormat)
+    else args.push('--merge-output-format', 'mp4')
+    args.push('--', target)
+    proc = spawn(YTDLP_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    let errText = ''
+    proc.stderr.on('data', (c) => { errText += c; if (errText.length > 200_000) errText = errText.slice(-100_000) })
+    const exitCode = await new Promise((resolve, reject) => {
+      proc.on('error', (e) => reject(e))
+      proc.on('close', (code) => resolve(code))
+    })
+    if (clientGone) return
+    if (exitCode !== 0) {
+      await cleanup()
+      release()
+      return json(res, 502, { error: `yt-dlp couldn't download that: ${lastYtdlpError(errText)}` })
+    }
+    const produced = (await readdir(tmpDir)).filter((f) => f.startsWith('media.'))
+    if (!produced.length) {
+      await cleanup()
+      release()
+      return json(res, 502, { error: `yt-dlp finished but produced no file: ${lastYtdlpError(errText)}` })
+    }
+    // Prefer the final merged/extracted extension; ignore partial (.part) files.
+    let finalName = produced.find((f) => !f.endsWith('.part')) || produced[0]
+    let filePath = join(tmpDir, finalName)
+    // Playability fix: transcode non-H.264 video (VP9/AV1/HEVC) to H.264+AAC
+    // MP4 so the video track plays everywhere, not just the audio.
+    if (!isAudio && !clientGone) {
+      const vcodec = await probeVideoCodec(filePath)
+      if (vcodec && vcodec !== 'h264') {
+        const converted = join(tmpDir, 'media-h264.mp4')
+        try {
+          await transcodeVideoToH264(filePath, converted, (p) => { proc = p })
+          filePath = converted
+          finalName = 'media-h264.mp4'
+        } catch { /* fall back to the original file */ }
+      }
+    }
+    if (clientGone) return
+    const st = await stat(filePath)
+    const ext = extname(finalName).toLowerCase() || (isAudio ? `.${audioFormat}` : '.mp4')
+    const filename = `${title}${ext.startsWith('.') ? ext : `.${ext}`}`
+    res.writeHead(200, {
+      'content-type': formatId === 'mp3' ? 'audio/mpeg' : isAudio ? 'audio/mp4' : 'video/mp4',
+      'content-disposition': attachmentDisposition(filename),
+      'content-length': st.size,
+      'access-control-allow-origin': '*',
+      'cache-control': 'private, no-cache',
+    })
+    const stream = createReadStream(filePath)
+    stream.on('error', () => res.destroy())
+    stream.pipe(res)
+    res.on('finish', () => {
+      release()
+      void cleanup()
+    })
+  } catch (e) {
+    await cleanup()
+    release()
+    if (res.headersSent) return res.destroy(e)
+    if (e.code === 'ENOENT') return json(res, 501, { error: ytdlpMissingError(), code: 'YTDLP_MISSING' })
+    return json(res, 502, { error: `Download failed: ${e.message}` })
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Static dist (production single-origin hosting)
 // ---------------------------------------------------------------------------
 function serveStatic(req, res, pathname) {
@@ -156,11 +627,15 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'range, content-type', 'access-control-allow-methods': 'GET, HEAD, OPTIONS' })
     return res.end()
   }
-  if (path === '/api/health') return json(res, 200, { ok: true, driveApiKey: Boolean(API_KEY), rooms: rooms.size })
+  if (path === '/api/health') return json(res, 200, { ok: true, driveApiKey: Boolean(API_KEY), rooms: rooms.size, downloads: true })
   const streamMatch = path.match(/^\/api\/stream\/([-\w]+)$/)
   if (streamMatch && (req.method === 'GET' || req.method === 'HEAD')) return handleStream(req, res, streamMatch[1], url)
   const metaMatch = path.match(/^\/api\/meta\/([-\w]+)$/)
   if (metaMatch) return handleMeta(res, metaMatch[1])
+  if (path === '/api/download/site' && req.method === 'GET') return handleDownloadSite(req, res, url)
+  const dlDriveMatch = path.match(/^\/api\/download\/([-\w]+)$/)
+  if (dlDriveMatch && req.method === 'GET') return handleDownloadDrive(req, res, dlDriveMatch[1], url)
+  if (path === '/api/download' && req.method === 'GET') return handleDownloadUrl(req, res, url)
   if (path.startsWith('/api/')) return json(res, 404, { error: 'Not found' })
 
   if (serveStatic(req, res, path)) return

@@ -2,7 +2,7 @@ import * as React from 'react'
 import {
   Play, QrCode, Users, Upload, MonitorPlay, Moon, Sun, ArrowLeft,
   Share2, MessageSquare, Radio, Wifi, WifiOff, AlertTriangle, Clapperboard,
-  ShieldCheck, Zap, FolderOpen, HardDrive, Link2, LogOut, CloudCheck,
+  ShieldCheck, Zap, FolderOpen, HardDrive, Link2, LogOut, CloudCheck, Download,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -19,6 +19,7 @@ import VideoThumbnail from '@/components/VideoThumbnail'
 import { SharePanel, MemberAvatars } from '@/components/SharePanel'
 import { ChatPanel } from '@/components/ChatPanel'
 import { GoogleConnectDialog, GoogleDriveBrowser } from '@/components/GoogleDriveBrowser'
+import DownloadVideo from '@/components/DownloadVideo'
 import { useWatchParty } from '@/hooks/useWatchParty'
 import { useGoogleDrive } from '@/hooks/useGoogleDrive'
 import {
@@ -72,6 +73,7 @@ export default function App() {
   // -- URL / room state --
   const [initial] = React.useState(readUrlParams)
   const [view, setView] = React.useState<'home' | 'watch'>(initial.room || initial.file || initial.src ? 'watch' : 'home')
+  const [section, setSection] = React.useState<'watch' | 'download'>('watch')
   const [room, setRoom] = React.useState<string | null>(initial.room)
   const [fileId, setFileId] = React.useState<string | null>(initial.file)
   const [customSrc, setCustomSrc] = React.useState<string | null>(initial.src)
@@ -346,12 +348,43 @@ export default function App() {
             </p>
           </section>
 
+          <div className="mb-8 grid gap-3 sm:grid-cols-2" role="tablist" aria-label="Choose a section">
+            {([
+              ['watch', MonitorPlay, '1 · Join Watch Party', 'Stream together in sync — play, pause and seek stay locked across every screen, with QR invites and chat.'],
+              ['download', Download, '2 · Download Video', 'Save a video from any link to this device — Drive links, direct files, HLS streams, or your connected Drive.'],
+            ] as const).map(([key, Icon, title, desc]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={section === key}
+                onClick={() => setSection(key)}
+                className={cn(
+                  'rounded-xl border p-4 text-left shadow-sm transition hover:shadow-md',
+                  section === key ? 'border-red-600 bg-red-600/5 ring-1 ring-red-600' : 'bg-card hover:border-red-600/40',
+                )}
+              >
+                <span className="flex items-center gap-2 font-semibold">
+                  <span className={cn('flex size-9 items-center justify-center rounded-lg', section === key ? 'bg-red-600 text-white' : 'bg-red-600/10 text-red-600')}>
+                    <Icon className="size-5" />
+                  </span>
+                  {title}
+                </span>
+                <span className="mt-2 block text-sm text-muted-foreground">{desc}</span>
+              </button>
+            ))}
+          </div>
+
           {homeError && (
             <div className="mx-auto mb-6 flex max-w-xl items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
               <AlertTriangle className="size-4 shrink-0" /> {homeError}
             </div>
           )}
 
+          {section === 'download' && (
+            <DownloadVideo gdrive={gdrive} onConnectClick={() => setConnectOpen(true)} />
+          )}
+          <div className={section === 'download' ? 'hidden' : ''}>
           <div className="grid gap-5 lg:grid-cols-3">
             <Card>
               <CardHeader>
@@ -524,6 +557,7 @@ export default function App() {
             <p className="rounded-lg border px-4 py-3"><ShieldCheck className="mx-auto mb-1 size-5 text-green-600" /> Files stay in Drive — nothing is re-uploaded or stored by this app.</p>
             <p className="rounded-lg border px-4 py-3"><Radio className="mx-auto mb-1 size-5 text-red-600" /> Keyboard: <kbd className="font-mono">space</kbd> play · <kbd className="font-mono">←/→</kbd> seek · <kbd className="font-mono">f</kbd> fullscreen · <kbd className="font-mono">0–9</kbd> jump</p>
             <p className="rounded-lg border px-4 py-3"><Wifi className="mx-auto mb-1 size-5 text-sky-600" /> Run <span className="font-mono">npm run server</span> once and friends on your Wi-Fi can join via the LAN QR.</p>
+          </div>
           </div>
         </main>
         <GoogleConnectDialog open={connectOpen} onOpenChange={setConnectOpen} gdrive={gdrive} />

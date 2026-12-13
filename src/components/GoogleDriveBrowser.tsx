@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
   Folder, Play, Search, ChevronRight, ExternalLink, RefreshCw, Loader2,
-  CloudOff, Film, KeyRound, Check,
+  CloudOff, Film, KeyRound, Check, Download,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -114,13 +114,16 @@ interface Crumb { id: string; name: string }
 const ROOT: Crumb = { id: 'root', name: 'My Drive' }
 
 export function GoogleDriveBrowser({
-  open, onOpenChange, gdrive, onSelect,
+  open, onOpenChange, gdrive, onSelect, mode = 'watch',
 }: {
   open: boolean
   onOpenChange: (v: boolean) => void
   gdrive: GoogleDriveState
   onSelect: (file: DriveFileItem) => void
+  /** 'watch' = pick to play in a room; 'download' = pick to download the file */
+  mode?: 'watch' | 'download'
 }) {
+  const isDownload = mode === 'download'
   const [crumbs, setCrumbs] = React.useState<Crumb[]>([ROOT])
   const [searchInput, setSearchInput] = React.useState('')
   const [search, setSearch] = React.useState('')
@@ -183,7 +186,7 @@ export function GoogleDriveBrowser({
         <div className="space-y-3 border-b px-5 pt-5 pb-3">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><Film className="size-5 text-red-600" /> Your Google Drive</DialogTitle>
-            <DialogDescription>Pick a video to play in a watch room — friends join with the QR link in the theater.</DialogDescription>
+            <DialogDescription>{isDownload ? 'Pick a video to download it to this device.' : 'Pick a video to play in a watch room — friends join with the QR link in the theater.'}</DialogDescription>
           </DialogHeader>
 
           <div className="relative">
@@ -255,11 +258,11 @@ export function GoogleDriveBrowser({
                     key={f.id}
                     className="group flex items-center gap-3 rounded-lg px-3 py-2.5 transition hover:bg-muted"
                   >
-                    <button type="button" onClick={() => onSelect(f)} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`Play ${f.name}`}>
+                    <button type="button" onClick={() => onSelect(f)} className="flex min-w-0 flex-1 items-center gap-3 text-left" aria-label={`${isDownload ? 'Download' : 'Play'} ${f.name}`}>
                       <span className="relative h-12 w-[86px] shrink-0 overflow-hidden rounded-md bg-black">
                         <VideoThumbnail src={bigThumbnail(f, 320) ?? driveThumbnailUrl(f.id, 320)} className="absolute inset-0 h-full w-full" />
                         <span className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition group-hover:opacity-100">
-                          <Play className="size-5 fill-white text-white" />
+                          {isDownload ? <Download className="size-5 text-white" /> : <Play className="size-5 fill-white text-white" />}
                         </span>
                         {f.videoMediaMetadata?.durationMillis && (
                           <span className="absolute right-1 bottom-1 rounded bg-black/75 px-1 text-[10px] font-medium text-white">{formatDurationMillis(f.videoMediaMetadata.durationMillis)}</span>
