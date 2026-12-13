@@ -15,6 +15,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import Player, { type PlayerHandle } from '@/components/VideoPlayer'
+import YouTubePlayer from '@/components/YouTubePlayer'
+import { parseYouTube, youtubeWatchUrl, youtubeThumbnailUrl } from '@/lib/youtube'
 import VideoThumbnail from '@/components/VideoThumbnail'
 import { SharePanel, MemberAvatars } from '@/components/SharePanel'
 import { ChatPanel } from '@/components/ChatPanel'
@@ -35,6 +37,7 @@ import type { SyncControlEvent } from '@/lib/types'
 
 const SAMPLE_HLS = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'
 const SAMPLE_MP4 = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4'
+const SAMPLE_YOUTUBE = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 
 /** A direct media URL hosted anywhere (public .mp4/.webm/.m3u8 etc.), not a Drive share link. */
 function directMediaUrl(input: string): string | null {
@@ -44,7 +47,7 @@ function directMediaUrl(input: string): string | null {
   } catch { return null }
 }
 
-type SourceMode = 'proxy' | 'embed' | 'direct' | 'file' | 'custom'
+type SourceMode = 'proxy' | 'embed' | 'direct' | 'file' | 'custom' | 'youtube'
 
 function readUrlParams() {
   const p = new URLSearchParams(window.location.search)
@@ -127,8 +130,9 @@ export default function App() {
     return () => { cancelled = true; ctrl.abort() }
   }, [])
 
+  const ytRef = customSrc ? parseYouTube(customSrc) : null
   const derivedMode: SourceMode = localFile ? 'file'
-    : customSrc ? 'custom'
+    : customSrc ? (ytRef ? 'youtube' : 'custom')
     : proxyAvailable ? 'proxy'
     : 'embed'
   const mode: SourceMode = modeOverride ?? derivedMode
@@ -248,6 +252,17 @@ export default function App() {
 
   const handleCreateDrive = () => {
     setHomeError(null)
+    const yt = parseYouTube(driveInput)
+    if (yt) {
+      setPlayerStartAt(yt.start)
+      enterWatch({ room: generateRoomCode(), fileId: null, src: youtubeWatchUrl(yt.videoId), title: 'YouTube video' })
+      // Best-effort real title via oEmbed (non-blocking; falls back to generic)
+      fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(youtubeWatchUrl(yt.videoId))}&format=json`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => { if (j?.title) setSelectedTitle(String(j.title)) })
+        .catch(() => { /* keep generic title */ })
+      return
+    }
     const id = extractDriveFileId(driveInput)
     if (!id) {
       const direct = directMediaUrl(driveInput)
@@ -259,7 +274,7 @@ export default function App() {
       }
       setHomeError(isDriveUrl(driveInput)
         ? 'Could not find a file id in that Drive link. Paste the full share link (drive.google.com/file/d/…).'
-        : 'Paste a Google Drive link, a direct video URL (.mp4/.webm/.m3u8), or connect your Drive above.')
+        : 'Paste a YouTube link, a Google Drive link, or a direct video URL (.mp4/.webm/.m3u8) — or connect your Drive above.')
       return
     }
     enterWatch({ room: generateRoomCode(), fileId: id, src: null, title: null })
@@ -329,7 +344,8 @@ export default function App() {
 
   const parsedDriveId = extractDriveFileId(driveInput)
   const parsedDirectUrl = parsedDriveId ? null : directMediaUrl(driveInput)
-  const displayTitle = localFile?.name || selectedTitle || (customSrc ? 'Direct stream' : fileId ? 'Google Drive video' : 'Watch party')
+  const parsedYouTube = parsedDriveId ? null : parseYouTube(driveInput)
+  const displayTitle = localFile?.name || selectedTitle || (customSrc ? (ytRef ? 'YouTube video' : 'Direct stream') : fileId ? 'Google Drive video' : 'Watch party')
 
   // ---------------------------------------------------------- HOME
   if (view === 'home') {
@@ -441,12 +457,12 @@ export default function App() {
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2"><Link2 className="size-5 text-red-600" /> 2 · Paste a video link</CardTitle>
-                <CardDescription>A Drive share link (shared “Anyone with the link”), or a direct video URL hosted anywhere (.mp4, .webm, .m3u8…).</CardDescription>
+                <CardDescription>A YouTube link (watch, shorts, youtu.be), a Drive share link (shared “Anyone with the link”), or a direct video URL hosted anywhere (.mp4, .webm, .m3u8…).</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">
                 <div className="space-y-2">
                   <Label htmlFor="drive-url">Link to the video</Label>
-                  <Input id="drive-url" placeholder="drive.google.com/file/d/… or https://…/video.mp4" value={driveInput} onChange={(e) => setDriveInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleCreateDrive()} />
+                  <Input id="drive-url" placeholder="youtube.com/watch?v=… · drive.google.com/file/d/… or https://…/video.mp4" value={driveInput} onChange={(e) => setDriveInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleCreateDrive()} />
                 </div>
                 {parsedDriveId && (
                   <div className="flex items-center gap-3 rounded-lg border p-2">
@@ -463,6 +479,16 @@ export default function App() {
                     <div className="min-w-0">
                       <p className="font-medium text-green-600">Direct stream detected ✓</p>
                       <p className="truncate font-mono text-muted-foreground">{parsedDirectUrl}</p>
+                    </div>
+                  </div>
+                )}
+                {parsedYouTube && (
+                  <div className="flex items-center gap-3 rounded-lg border p-2">
+                    <VideoThumbnail src={youtubeThumbnailUrl(parsedYouTube.videoId)} className="h-12 w-20 shrink-0 rounded" />
+                    <div className="min-w-0 text-xs">
+                      <p className="font-medium text-green-600">YouTube link detected ✓</p>
+                      <p className="text-muted-foreground">Synced playback for everyone — only the room creator controls play, pause & seek.</p>
+                      <p className="truncate font-mono text-muted-foreground">{parsedYouTube.videoId}</p>
                     </div>
                   </div>
                 )}
@@ -500,6 +526,7 @@ export default function App() {
                   <div className="flex flex-col gap-2">
                     <Button variant="ghost" className="justify-start" onClick={() => enterWatch({ room: generateRoomCode(), fileId: null, src: SAMPLE_HLS, title: 'Sample HLS stream' })}><Play /> Try the sample HLS stream</Button>
                     <Button variant="ghost" className="justify-start" onClick={() => enterWatch({ room: generateRoomCode(), fileId: null, src: SAMPLE_MP4, title: 'Sample MP4 stream' })}><Play /> Try the sample MP4 stream</Button>
+                    <Button variant="ghost" className="justify-start" onClick={() => enterWatch({ room: generateRoomCode(), fileId: null, src: SAMPLE_YOUTUBE, title: 'YouTube — Big Buck Bunny' })}><Play /> Try a sample YouTube video</Button>
                   </div>
                 </div>
               </CardContent>
@@ -657,6 +684,20 @@ export default function App() {
                     allowFullScreen
                   />
                 </div>
+              ) : mode === 'youtube' && ytRef ? (
+                <YouTubePlayer
+                  key={`youtube-${ytRef.videoId}-${playerStartAt}`}
+                  ref={playerRef}
+                  videoId={ytRef.videoId}
+                  startAt={playerStartAt}
+                  badge={syncBadge}
+                  onPlay={() => { broadcast('play'); setShareTime(Math.floor(playerRef.current?.getTime() ?? 0)) }}
+                  onPause={() => { broadcast('pause'); const t = Math.floor(playerRef.current?.getTime() ?? 0); setShareTime(t);
+                    const url = new URL(window.location.href); url.searchParams.set('t', String(t)); window.history.replaceState(null, '', url.toString()) }}
+                  onSeeked={(t) => { broadcast('seek'); setShareTime(Math.floor(t)) }}
+                  onRateChange={() => broadcast('rate')}
+                  onError={(m) => setStreamError(m)}
+                />
               ) : playerSrc ? (
                 <Player
                   key={`${mode}-${fileId ?? customSrc ?? localUrl ?? 'local'}-${playerStartAt}`}
