@@ -367,6 +367,17 @@ async function handleDownloadUrl(req, res, url) {
 // Only download content you own or have permission to download.
 // ---------------------------------------------------------------------------
 const YTDLP_BIN = process.env.YTDLP_PATH || 'yt-dlp'
+const YTDLP_COOKIES_FILE = process.env.YTDLP_COOKIES_FILE || ''
+// YouTube bot-checks datacenter IPs: extraction needs a JS runtime to solve
+// challenges (deno, installed in the Docker image) and often a signed-in
+// cookies file (YTDLP_COOKIES_FILE, e.g. a Render secret file) to pass bot
+// checks. The cookies file is optional — passing --cookies only when the
+// file exists keeps local/residential use unchanged.
+function ytdlpCommonArgs() {
+  const args = ['--no-warnings', '--no-playlist']
+  if (YTDLP_COOKIES_FILE && existsSync(YTDLP_COOKIES_FILE)) args.push('--cookies', YTDLP_COOKIES_FILE)
+  return args
+}
 const SITE_FORMAT_SELECTORS = {
   '720': 'bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/best[height<=720]/best',
   '1080': 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/best[height<=1080]/best',
@@ -387,7 +398,7 @@ function lastYtdlpError(stderrText) {
 }
 function runYtdlpJson(target) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(YTDLP_BIN, ['-j', '--no-warnings', '--no-playlist', '--', target], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(YTDLP_BIN, ['-j', ...ytdlpCommonArgs(), '--', target], { stdio: ['ignore', 'pipe', 'pipe'] })
     let out = ''
     let err = ''
     let done = false
@@ -533,7 +544,7 @@ async function handleDownloadSite(req, res, url) {
   try {
     tmpDir = await mkdtemp(join(tmpdir(), 'shareware-dl-'))
     const outTemplate = join(tmpDir, 'media.%(ext)s')
-    const args = ['--no-warnings', '--no-progress', '--no-playlist', '-f', SITE_FORMAT_SELECTORS[formatId], '-o', outTemplate]
+    const args = ['--no-progress', ...ytdlpCommonArgs(), '-f', SITE_FORMAT_SELECTORS[formatId], '-o', outTemplate]
     if (isAudio) args.push('-x', '--audio-format', audioFormat)
     else args.push('--merge-output-format', 'mp4')
     args.push('--', target)

@@ -14,6 +14,12 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # Optional cookies file for YouTube bot checks: add a secret file
+      # named cookies.txt in the dashboard (Settings > Secret Files) with
+      # cookies exported from a browser signed in to YouTube. The server
+      # only passes --cookies when this file exists.
+      - key: YTDLP_COOKIES_FILE
+        value: /etc/secrets/cookies.txt
       # Optional: enables Drive API v3 media streaming (better than the
       # public-link endpoint). Set the value in the Render dashboard.
       - key: DRIVE_API_KEY

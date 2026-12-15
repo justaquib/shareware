@@ -3,7 +3,7 @@
 FROM node:22-bookworm-slim
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl \
+  && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl unzip \
   && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp standalone binary (auto-updates itself on first runs when writable;
@@ -11,6 +11,11 @@ RUN apt-get update \
 RUN curl -fsSL -o /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux \
   && chmod +x /usr/local/bin/yt-dlp \
   && yt-dlp --version
+
+# Deno JS runtime — yt-dlp uses it to solve YouTube JS challenges, which
+# datacenter-IP extraction depends on.
+RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh \
+  && deno --version
 
 WORKDIR /app
 
