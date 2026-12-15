@@ -68,6 +68,8 @@ export function classifyLink(input: string): ClassifyResult {
  * Invalid saved values (e.g. a video-page URL saved by mistake) are ignored
  * so the build-time env still applies.
  */
+const PROD_DOWNLOAD_BASE = 'https://shareware-downloads-448h.onrender.com'
+
 export function configuredDownloadApiBase(): string {
   try {
     const ls = window.localStorage.getItem('shareware:downloadApiUrl')?.trim()
@@ -77,7 +79,21 @@ export function configuredDownloadApiBase(): string {
     }
   } catch { /* storage unavailable */ }
   const env = import.meta.env.PUBLIC_DOWNLOAD_API_URL?.trim()
-  return env ? normalizeApiBase(env) : ''
+  if (env) {
+    const n = normalizeApiBase(env)
+    if (n) return n
+  }
+  // Public-deployment fallback: builds without PUBLIC_DOWNLOAD_API_URL
+  // (e.g. Cloudflare GitHub builds) would otherwise use same-origin, but on
+  // static hosting /api/* only returns the SPA page. Local/LAN dev keeps
+  // same-origin, where the Node server serves the API itself.
+  try {
+    const h = window.location.hostname
+    const isLocal = h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local') || !h.includes('.')
+      || /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)
+    if (!isLocal) return PROD_DOWNLOAD_BASE
+  } catch { /* ignore */ }
+  return ''
 }
 
 // Only a bare origin (optionally with a port) is a valid download-server
