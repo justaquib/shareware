@@ -1,0 +1,18 @@
+# Shareware sync worker (watch-party WebSocket rooms via Durable Objects).
+# Deploy:  npx wrangler deploy -c cloudflare/wrangler.toml
+# Local:   npx wrangler dev -c cloudflare/wrangler.toml --port 8787
+name = "shareware-sync"
+main = "worker.mjs"
+compatibility_date = "2024-09-01"
+workers_dev = true
+
+[durable_objects]
+bindings = [{ name = "ROOMS", class_name = "SharewareRoom" }]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["SharewareRoom"]
+
+# Optional: serve the sync worker from your own subdomain instead of
+# *.workers.dev (requires the zone to be on this Cloudflare account):
+# routes = [{ pattern = "sync.example.com", custom_domain = true }]

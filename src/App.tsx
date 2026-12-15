@@ -636,8 +636,11 @@ export default function App() {
           <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
             <p>
-              <strong>Sync server offline.</strong> Playback works solo (Google player). Start it with{' '}
-              <code className="rounded bg-muted px-1 font-mono text-xs">npm run server</code> (port 3001) and reload — friends will then join with chat, presence and frame-synced controls.
+              <strong>Sync server offline.</strong> Playback works solo. Locally start it with{' '}
+              <code className="rounded bg-muted px-1 font-mono text-xs">npm run server</code> (port 3001) and reload. On static hosting
+              (Cloudflare Pages), deploy the sync worker in <code className="rounded bg-muted px-1 font-mono text-xs">cloudflare/</code> and set{' '}
+              <code className="rounded bg-muted px-1 font-mono text-xs">PUBLIC_SYNC_WS_URL</code> to its <span className="font-mono">wss://</span> origin, then rebuild —
+              friends will then join with chat, presence and frame-synced controls.
               {localFile && ' Note: a local file can’t be shared — upload it to Drive (Anyone-with-link) so friends can stream the same file.'}
             </p>
           </div>

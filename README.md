@@ -24,6 +24,29 @@ link”**), hit **Create watch room**, then scan the QR code / copy the invite l
   cleanly for every file size. Without a key, the server uses Drive’s public
   `uc?export=download` endpoint and resolves the large-file interstitial.
 
+### Deploy on Cloudflare (Pages + sync Worker)
+
+Cloudflare Pages only hosts the static frontend — the watch-party WebSocket
+sync server is a separate piece. `cloudflare/` contains the same room
+protocol as a Worker + Durable Objects (one object per room):
+
+```bash
+npx wrangler login
+npx wrangler deploy -c cloudflare/wrangler.toml   # note the wss:// origin it prints
+```
+
+Then deploy the frontend to Pages (build command `npm run build`, output
+`dist/`) with env var `PUBLIC_SYNC_WS_URL=wss://shareware-sync.<account>.workers.dev`
+(plus `PUBLIC_GOOGLE_CLIENT_ID` if you want Drive connect) and redeploy.
+Chat, presence and synced controls (YouTube, direct files, HLS) work over the
+worker. The Drive range-stream proxy and Download Video features live in the
+Node server, so on Pages-only hosting Drive playback falls back to Google’s
+embed player (smooth playback, limited remote-control sync); run
+`npm run server` behind the same domain if you need those too.
+Local worker dev: `npx wrangler dev -c cloudflare/wrangler.toml --port 8787` —
+point the app at it with `PUBLIC_SYNC_WS_URL=ws://127.0.0.1:8787` or the
+`localStorage` key `shareware:syncWsUrl`.
+
 ## Connect your Google Drive (browse & pick)
 
 On the home page, **Connect Google Drive** signs you in with Google’s official
@@ -114,8 +137,11 @@ src/components/ChatPanel.tsx     Room chat + reactions
 src/components/DownloadVideo.tsx Download-from-any-link UI (probe, progress, Drive picker)
 src/components/ui/               shadcn/ui components (Radix primitives)
 src/hooks/useWatchParty.ts       WebSocket client: presence, chat, reconnect, latency
+src/lib/syncServer.ts            Sync-server URL resolution (same-origin, PUBLIC_SYNC_WS_URL, or localStorage override)
 src/lib/drive.ts                 Drive link parsing, stream/preview/direct URLs, room codes
 server/index.mjs                 Range-stream proxy for Drive + WS rooms + static hosting
+cloudflare/worker.mjs            Cloudflare Worker sync server (Durable Object per room, same protocol)
+cloudflare/wrangler.toml         Worker deploy config (shareware-sync)
 ```
 
 ## Notes

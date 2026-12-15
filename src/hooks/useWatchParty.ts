@@ -1,5 +1,6 @@
 import * as React from 'react'
 import type { ChatMessage, Member, ReactionEvent, SyncControlEvent } from '@/lib/types'
+import { syncWsUrl } from '@/lib/syncServer'
 
 export type WsStatus = 'off' | 'connecting' | 'connected' | 'disconnected'
 
@@ -59,8 +60,7 @@ export function useWatchParty(room: string | null, name: string, enabled: boolea
     const connect = () => {
       if (closed) return
       setStatus(attempt === 0 ? 'connecting' : 'disconnected')
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const url = `${proto}//${window.location.host}/ws?room=${encodeURIComponent(room)}&name=${encodeURIComponent(name || 'Guest')}`
+      const url = syncWsUrl(room, name || 'Guest')
       const ws = new WebSocket(url)
       wsRef.current = ws
 

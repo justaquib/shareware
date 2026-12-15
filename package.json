@@ -9,7 +9,9 @@
     "preview": "rsbuild preview",
     "server": "node server/index.mjs",
     "start": "node server/index.mjs",
-    "dev:full": "concurrently -n server,web -c blue,red \"npm run server\" \"npm run dev\""
+    "dev:full": "concurrently -n server,web -c blue,red \"npm run server\" \"npm run dev\"",
+    "worker:dev": "npx -y wrangler dev -c cloudflare/wrangler.toml --port 8787",
+    "worker:deploy": "npx -y wrangler deploy -c cloudflare/wrangler.toml"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",

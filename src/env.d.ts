@@ -10,6 +10,8 @@ declare module '*.svg?react' {
 
 interface ImportMetaEnv {
   readonly PUBLIC_GOOGLE_CLIENT_ID?: string;
+  /** Sync WebSocket origin for split hosting, e.g. wss://shareware-sync.<account>.workers.dev (Cloudflare worker). */
+  readonly PUBLIC_SYNC_WS_URL?: string;
 }
 
 interface ImportMeta {
