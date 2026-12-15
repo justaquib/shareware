@@ -5,7 +5,6 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
@@ -47,7 +46,6 @@ export default function DownloadVideo({
   const [saved, setSaved] = React.useState<SavedItem[]>([])
   const [browserOpen, setBrowserOpen] = React.useState(false)
   const [selectedFormat, setSelectedFormat] = React.useState('720')
-  const [dlApiInput, setDlApiInput] = React.useState(() => configuredDownloadApiBase())
   const abortRef = React.useRef<AbortController | null>(null)
 
   const endpointFor = React.useCallback((t: DownloadTarget, formatId?: string, title?: string) =>
@@ -134,11 +132,11 @@ export default function DownloadVideo({
         setPhase('error')
         const base = configuredDownloadApiBase() || 'the site origin'
         if ((e as Error)?.message === 'non-json-response') {
-          setError(`Site downloads run on the separate Shareware download server (yt-dlp) — ${base} answered like a web page, not the download server. On the live site the default is https://shareware-downloads-448h.onrender.com. Locally, run \`npm run server\` and set its URL in “Download server” below.`)
+          setError(`Site downloads run on the separate Shareware download server (yt-dlp) — ${base} answered like a web page, not the download server. On the live site the default is https://shareware-downloads-448h.onrender.com; locally, run \`npm run server\` instead.`)
         } else if ((e as Error)?.name === 'AbortError') {
           setError('The download server took too long to respond — it may be waking up (free hosting can take ~1 minute) or the site is blocking extraction (YouTube often blocks datacenter IPs). Wait a moment and try again.')
         } else {
-          setError(`Couldn’t reach the download server at ${base}. Check the “Download server” URL below, then try again. Locally, run \`npm run server\` first.`)
+          setError(`Couldn’t reach the download server at ${base}. Try again in a moment — if it keeps failing, the server may be down. Locally, run \`npm run server\` first.`)
         }
         return
       }
@@ -163,7 +161,7 @@ export default function DownloadVideo({
     if (info.serverOffline) {
       if (target.kind === 'site') {
         setPhase('error')
-        setError('Site downloads (YouTube etc.) need the download server running with yt-dlp — it isn’t reachable right now. On the live site it’s the Render server (see “Download server” below); locally run `npm run server`, then try again.')
+        setError('Site downloads (YouTube etc.) need the download server running with yt-dlp — it isn’t reachable right now. On the live site it’s the Render server; locally run `npm run server`, then try again.')
         return
       }
       triggerAnchorDownload(directFallbackHref(target))
@@ -407,35 +405,6 @@ export default function DownloadVideo({
               </div>
             </>
           )}
-
-          <div className="space-y-2">
-            <Label htmlFor="download-server">Download server URL (optional)</Label>
-            <div className="flex gap-2">
-              <Input
-                id="download-server"
-                value={dlApiInput}
-                onChange={(e) => setDlApiInput(e.target.value)}
-                placeholder="https://your-server.example — blank = this site"
-                className="font-mono text-xs"
-              />
-              <Button
-                variant="outline"
-                onClick={() => {
-                  const v = dlApiInput.trim()
-                  try {
-                    if (v) localStorage.setItem('shareware:downloadApiUrl', v)
-                    else localStorage.removeItem('shareware:downloadApiUrl')
-                  } catch { /* storage unavailable */ }
-                  if (input.trim()) void probe(input)
-                }}
-              >
-                Save
-              </Button>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              YouTube/Instagram downloads run on the separate Shareware download server (yt-dlp) — static hosting (Cloudflare) can’t run it. On the live site this is already set to the deployed Render server; to use your own instead, paste its URL (e.g. <span className="font-mono">http://localhost:3001</span> from <span className="font-mono">npm run server</span>) and save. Current: <span className="font-mono">{configuredDownloadApiBase() || 'same-origin'}</span>
-            </p>
-          </div>
 
           <p className="text-xs text-muted-foreground">
             Supported: YouTube/Vimeo/etc. page links (via yt-dlp on the server) · Google Drive links &amp; your connected Drive · direct .mp4/.webm/.mov links · HLS .m3u8 streams (saved as .ts).
