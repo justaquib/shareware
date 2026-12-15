@@ -1,6 +1,6 @@
 import * as React from 'react'
 import type { ChatMessage, Member, ReactionEvent, SyncControlEvent } from '@/lib/types'
-import { syncWsUrl } from '@/lib/syncServer'
+import { syncWsCandidates } from '@/lib/syncServer'
 
 export type WsStatus = 'off' | 'connecting' | 'connected' | 'disconnected'
 
@@ -56,15 +56,22 @@ export function useWatchParty(room: string | null, name: string, enabled: boolea
     if (!enabled || !room) { setStatus('off'); return }
     let closed = false
     let attempt = 0
+    // Try each candidate sync URL in order (explicit config = one; otherwise
+    // derived shareware-sync subdomain, then same-origin) until one opens.
+    const candidates = syncWsCandidates(room, name || 'Guest')
+    let candidateIdx = 0
+    let opened = false
 
     const connect = () => {
       if (closed) return
       setStatus(attempt === 0 ? 'connecting' : 'disconnected')
-      const url = syncWsUrl(room, name || 'Guest')
+      const url = candidates[candidateIdx]
+      opened = false
       const ws = new WebSocket(url)
       wsRef.current = ws
 
       ws.onopen = () => {
+        opened = true
         attempt = 0
         setStatus('connected')
         window.clearInterval(pingRef.current)
@@ -123,6 +130,12 @@ export function useWatchParty(room: string | null, name: string, enabled: boolea
       ws.onclose = () => {
         window.clearInterval(pingRef.current)
         if (closed) return
+        // Never opened: fall through to the next candidate sync URL quickly.
+        if (!opened && candidateIdx < candidates.length - 1) {
+          candidateIdx += 1
+          reconnectRef.current = window.setTimeout(connect, 300)
+          return
+        }
         setStatus('disconnected')
         setMembers([]); setMyId(null); setIsHost(false)
         attempt += 1

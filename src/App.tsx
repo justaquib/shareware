@@ -848,7 +848,7 @@ export default function App() {
                     </div>
                     <p className="text-xs text-muted-foreground">
                       Static hosting (Cloudflare Pages)? Paste your sync worker URL here — no rebuild needed, the room reloads and reconnects.
-                      Blank = same-origin server. Current: <span className="font-mono">{configuredSyncBase() ?? 'same-origin'}</span>
+                      Blank = auto-detect (sync subdomain / same-origin). Current: <span className="font-mono">{configuredSyncBase() ?? new URL(syncWsUrl(room || '', name || 'Guest')).origin}</span>
                     </p>
                   </div>
                   <Button variant="destructive" className="w-full" onClick={goHome}>Leave room</Button>
