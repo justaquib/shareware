@@ -75,9 +75,11 @@ export default function DownloadVideo({
     setPhase('resolving')
     const fetchInfo = async (endpoint: string) => {
       // Timeout so a blocked/unreachable download server can't hang the UI
-      // forever (yt-dlp info probes can legitimately take ~20s).
+      // forever. Site probes can legitimately take minutes: the free-tier
+      // server may be waking up (~1 min) and YouTube checks fall back
+      // through several player clients server-side (~2 min when blocked).
       const ctrl = new AbortController()
-      const timer = window.setTimeout(() => ctrl.abort(), 60_000)
+      const timer = window.setTimeout(() => ctrl.abort(), 240_000)
       let res: Response
       try {
         res = await fetch(endpoint, { signal: ctrl.signal })
@@ -127,10 +129,17 @@ export default function DownloadVideo({
         return
       }
       applyInfo(body)
-    } catch {
+    } catch (e) {
       if (t.kind === 'site') {
         setPhase('error')
-        setError('Site downloads (YouTube, Instagram etc.) need the download server running with yt-dlp — that can’t run on static hosting (Cloudflare Pages/Workers). Run `npm run server` locally or deploy the Node server somewhere reachable and set its URL in “Download server” below.')
+        const base = configuredDownloadApiBase() || 'the site origin'
+        if ((e as Error)?.message === 'non-json-response') {
+          setError(`Site downloads run on the separate Shareware download server (yt-dlp) — ${base} answered like a web page, not the download server. On the live site the default is https://shareware-downloads-448h.onrender.com. Locally, run \`npm run server\` and set its URL in “Download server” below.`)
+        } else if ((e as Error)?.name === 'AbortError') {
+          setError('The download server took too long to respond — it may be waking up (free hosting can take ~1 minute) or the site is blocking extraction (YouTube often blocks datacenter IPs). Wait a moment and try again.')
+        } else {
+          setError(`Couldn’t reach the download server at ${base}. Check the “Download server” URL below, then try again. Locally, run \`npm run server\` first.`)
+        }
         return
       }
       // Server unreachable (e.g. web-only dev mode): offer a direct browser download instead.
@@ -154,7 +163,7 @@ export default function DownloadVideo({
     if (info.serverOffline) {
       if (target.kind === 'site') {
         setPhase('error')
-        setError('Site downloads (YouTube etc.) need the server running with yt-dlp installed: run `npm run server`, then try again.')
+        setError('Site downloads (YouTube etc.) need the download server running with yt-dlp — it isn’t reachable right now. On the live site it’s the Render server (see “Download server” below); locally run `npm run server`, then try again.')
         return
       }
       triggerAnchorDownload(directFallbackHref(target))
@@ -424,8 +433,7 @@ export default function DownloadVideo({
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              YouTube/Instagram downloads need a running Shareware server with yt-dlp — static hosting (Cloudflare) can’t run it.
-              Point this at your server (e.g. <span className="font-mono">npm run server</span> on a reachable host) and save. Current: <span className="font-mono">{configuredDownloadApiBase() || 'same-origin'}</span>
+              YouTube/Instagram downloads run on the separate Shareware download server (yt-dlp) — static hosting (Cloudflare) can’t run it. On the live site this is already set to the deployed Render server; to use your own instead, paste its URL (e.g. <span className="font-mono">http://localhost:3001</span> from <span className="font-mono">npm run server</span>) and save. Current: <span className="font-mono">{configuredDownloadApiBase() || 'same-origin'}</span>
             </p>
           </div>
 
