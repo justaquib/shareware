@@ -2,7 +2,7 @@ import * as React from 'react'
 import {
   Play, QrCode, Users, Upload, MonitorPlay, Moon, Sun, ArrowLeft,
   Share2, MessageSquare, Radio, Wifi, WifiOff, AlertTriangle, Clapperboard,
-  ShieldCheck, Zap, FolderOpen, HardDrive, Link2, LogOut, CloudCheck, Download,
+  ShieldCheck, Zap, FolderOpen, HardDrive, Link2, LogOut, CloudCheck, Download, Globe,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -601,7 +601,7 @@ export default function App() {
           <div className="mt-8 grid gap-3 text-center text-sm text-muted-foreground sm:grid-cols-3">
             <p className="rounded-lg border px-4 py-3"><ShieldCheck className="mx-auto mb-1 size-5 text-green-600" /> Files stay in Drive — nothing is re-uploaded or stored by this app.</p>
             <p className="rounded-lg border px-4 py-3"><Radio className="mx-auto mb-1 size-5 text-red-600" /> Keyboard: <kbd className="font-mono">space</kbd> play · <kbd className="font-mono">←/→</kbd> seek · <kbd className="font-mono">f</kbd> fullscreen · <kbd className="font-mono">0–9</kbd> jump</p>
-            <p className="rounded-lg border px-4 py-3"><Wifi className="mx-auto mb-1 size-5 text-sky-600" /> Run <span className="font-mono">npm run server</span> once and friends on your Wi-Fi can join via the LAN QR.</p>
+            <p className="rounded-lg border px-4 py-3"><Globe className="mx-auto mb-1 size-5 text-sky-600" /> Live at <span className="font-mono">shareware.suvhida.com</span> — share the QR or link and friends anywhere can join your watch party instantly.</p>
           </div>
           </div>
         </main>
