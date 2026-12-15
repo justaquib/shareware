@@ -64,24 +64,38 @@ export function classifyLink(input: string): ClassifyResult {
  * hosting (Cloudflare Pages/Workers) there is no same-origin download API —
  * the SPA fallback answers /api/* with index.html — so point this at a
  * reachable Shareware server via build env PUBLIC_DOWNLOAD_API_URL or the
- * runtime override localStorage `shareware:downloadApiUrl`
- * (Download section → “Download server URL”).
+ * runtime override localStorage `shareware:downloadApiUrl` (dev override).
+ * Invalid saved values (e.g. a video-page URL saved by mistake) are ignored
+ * so the build-time env still applies.
  */
 export function configuredDownloadApiBase(): string {
   try {
     const ls = window.localStorage.getItem('shareware:downloadApiUrl')?.trim()
-    if (ls) return normalizeApiBase(ls)
+    if (ls) {
+      const n = normalizeApiBase(ls)
+      if (n) return n
+    }
   } catch { /* storage unavailable */ }
   const env = import.meta.env.PUBLIC_DOWNLOAD_API_URL?.trim()
   return env ? normalizeApiBase(env) : ''
 }
 
+// Only a bare origin (optionally with a port) is a valid download-server
+// base. A video-page URL (youtube.com/shorts/…), anything with a query or
+// fragment, a non-root path, or unparsable text returns '' so callers fall
+// back instead of sending API requests to the wrong host.
 function normalizeApiBase(v: string): string {
   let b = v.replace(/\/+$/, '')
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(b)) {
     b = /^(localhost|127\.|0\.0\.0\.0|\[)/i.test(b) || b.includes(':') ? `http://${b}` : `https://${b}`
   }
-  return b
+  try {
+    const u = new URL(b)
+    if (SITE_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith(`.${h}`))) return ''
+    if (u.search || u.hash) return ''
+    if (u.pathname && u.pathname !== '/') return ''
+    return u.origin
+  } catch { return '' }
 }
 
 const api = () => `${configuredDownloadApiBase()}/api/download`
