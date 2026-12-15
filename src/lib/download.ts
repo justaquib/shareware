@@ -58,23 +58,51 @@ export function classifyLink(input: string): ClassifyResult {
   }
 }
 
+/**
+ * Base origin of the download server (Node server with yt-dlp/ffmpeg).
+ * Default '' = same origin (local dev / single-origin prod). On static
+ * hosting (Cloudflare Pages/Workers) there is no same-origin download API —
+ * the SPA fallback answers /api/* with index.html — so point this at a
+ * reachable Shareware server via build env PUBLIC_DOWNLOAD_API_URL or the
+ * runtime override localStorage `shareware:downloadApiUrl`
+ * (Download section → “Download server URL”).
+ */
+export function configuredDownloadApiBase(): string {
+  try {
+    const ls = window.localStorage.getItem('shareware:downloadApiUrl')?.trim()
+    if (ls) return normalizeApiBase(ls)
+  } catch { /* storage unavailable */ }
+  const env = import.meta.env.PUBLIC_DOWNLOAD_API_URL?.trim()
+  return env ? normalizeApiBase(env) : ''
+}
+
+function normalizeApiBase(v: string): string {
+  let b = v.replace(/\/+$/, '')
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(b)) {
+    b = /^(localhost|127\.|0\.0\.0\.0|\[)/i.test(b) || b.includes(':') ? `http://${b}` : `https://${b}`
+  }
+  return b
+}
+
+const api = () => `${configuredDownloadApiBase()}/api/download`
+
 export const driveDownloadEndpoint = (fileId: string, token?: string | null) =>
-  `/api/download/${fileId}${token ? `?access_token=${encodeURIComponent(token)}` : ''}`
+  `${api()}/${fileId}${token ? `?access_token=${encodeURIComponent(token)}` : ''}`
 
 export const driveInfoEndpoint = (fileId: string, token?: string | null) =>
-  `/api/download/${fileId}?info=1${token ? `&access_token=${encodeURIComponent(token)}` : ''}`
+  `${api()}/${fileId}?info=1${token ? `&access_token=${encodeURIComponent(token)}` : ''}`
 
 export const urlDownloadEndpoint = (url: string) =>
-  `/api/download?url=${encodeURIComponent(url)}`
+  `${api()}?url=${encodeURIComponent(url)}`
 
 export const urlInfoEndpoint = (url: string) =>
-  `/api/download?info=1&url=${encodeURIComponent(url)}`
+  `${api()}?info=1&url=${encodeURIComponent(url)}`
 
 export const siteInfoEndpoint = (url: string) =>
-  `/api/download/site?info=1&url=${encodeURIComponent(url)}`
+  `${api()}/site?info=1&url=${encodeURIComponent(url)}`
 
 export const siteDownloadEndpoint = (url: string, formatId: string, title?: string) =>
-  `/api/download/site?url=${encodeURIComponent(url)}&format=${encodeURIComponent(formatId)}${title ? `&title=${encodeURIComponent(title)}` : ''}`
+  `${api()}/site?url=${encodeURIComponent(url)}&format=${encodeURIComponent(formatId)}${title ? `&title=${encodeURIComponent(title)}` : ''}`
 
 /** Direct (no-server) href used only when our server is unreachable. */
 export function directFallbackHref(target: DownloadTarget): string {

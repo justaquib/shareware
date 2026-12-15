@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
@@ -15,6 +16,7 @@ import {
   classifyLink, driveDownloadEndpoint, driveInfoEndpoint, urlDownloadEndpoint,
   urlInfoEndpoint, siteInfoEndpoint, siteDownloadEndpoint, directFallbackHref,
   guessFilename, triggerSave, triggerAnchorDownload, formatDurationSec,
+  configuredDownloadApiBase,
   BLOB_LIMIT_BYTES,
   type DownloadTarget, type DownloadInfo,
 } from '@/lib/download'
@@ -45,6 +47,7 @@ export default function DownloadVideo({
   const [saved, setSaved] = React.useState<SavedItem[]>([])
   const [browserOpen, setBrowserOpen] = React.useState(false)
   const [selectedFormat, setSelectedFormat] = React.useState('720')
+  const [dlApiInput, setDlApiInput] = React.useState(() => configuredDownloadApiBase())
   const abortRef = React.useRef<AbortController | null>(null)
 
   const endpointFor = React.useCallback((t: DownloadTarget, formatId?: string, title?: string) =>
@@ -71,7 +74,21 @@ export default function DownloadVideo({
     setTarget(t)
     setPhase('resolving')
     const fetchInfo = async (endpoint: string) => {
-      const res = await fetch(endpoint)
+      // Timeout so a blocked/unreachable download server can't hang the UI
+      // forever (yt-dlp info probes can legitimately take ~20s).
+      const ctrl = new AbortController()
+      const timer = window.setTimeout(() => ctrl.abort(), 60_000)
+      let res: Response
+      try {
+        res = await fetch(endpoint, { signal: ctrl.signal })
+      } finally {
+        window.clearTimeout(timer)
+      }
+      // Static hosts (Cloudflare Pages/Workers SPA fallback) answer /api/*
+      // with index.html (HTTP 200, text/html) — that means NO download
+      // server is reachable at this origin, not a real probe result.
+      const ct = res.headers.get('content-type') || ''
+      if (!ct.includes('application/json')) throw new Error('non-json-response')
       const body = await res.json().catch(() => null) as (DownloadInfo & { error?: string }) | null
       return { res, body }
     }
@@ -113,7 +130,7 @@ export default function DownloadVideo({
     } catch {
       if (t.kind === 'site') {
         setPhase('error')
-        setError('Site downloads (YouTube etc.) need the server running with yt-dlp installed: run `npm run server` (install yt-dlp first if needed), then try again.')
+        setError('Site downloads (YouTube, Instagram etc.) need the download server running with yt-dlp — that can’t run on static hosting (Cloudflare Pages/Workers). Run `npm run server` locally or deploy the Node server somewhere reachable and set its URL in “Download server” below.')
         return
       }
       // Server unreachable (e.g. web-only dev mode): offer a direct browser download instead.
@@ -381,6 +398,36 @@ export default function DownloadVideo({
               </div>
             </>
           )}
+
+          <div className="space-y-2">
+            <Label htmlFor="download-server">Download server URL (optional)</Label>
+            <div className="flex gap-2">
+              <Input
+                id="download-server"
+                value={dlApiInput}
+                onChange={(e) => setDlApiInput(e.target.value)}
+                placeholder="https://your-server.example — blank = this site"
+                className="font-mono text-xs"
+              />
+              <Button
+                variant="outline"
+                onClick={() => {
+                  const v = dlApiInput.trim()
+                  try {
+                    if (v) localStorage.setItem('shareware:downloadApiUrl', v)
+                    else localStorage.removeItem('shareware:downloadApiUrl')
+                  } catch { /* storage unavailable */ }
+                  if (input.trim()) void probe(input)
+                }}
+              >
+                Save
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              YouTube/Instagram downloads need a running Shareware server with yt-dlp — static hosting (Cloudflare) can’t run it.
+              Point this at your server (e.g. <span className="font-mono">npm run server</span> on a reachable host) and save. Current: <span className="font-mono">{configuredDownloadApiBase() || 'same-origin'}</span>
+            </p>
+          </div>
 
           <p className="text-xs text-muted-foreground">
             Supported: YouTube/Vimeo/etc. page links (via yt-dlp on the server) · Google Drive links &amp; your connected Drive · direct .mp4/.webm/.mov links · HLS .m3u8 streams (saved as .ts).

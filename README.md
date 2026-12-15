@@ -51,8 +51,13 @@ to confirm). Chat, presence and synced
 controls (YouTube, direct files, HLS) work over the sync worker. The Drive
 range-stream proxy and Download Video features live in the Node server, so
 on Cloudflare-only hosting Drive playback falls back to Google’s embed
-player (smooth playback, limited remote-control sync); run `npm run server`
-behind the same domain if you need those too.
+player (smooth playback, limited remote-control sync); run
+`npm run server` behind the same domain if you need those too. For
+downloads on static hosting, deploy that Node server at a public https
+origin and point the app at it with build env `PUBLIC_DOWNLOAD_API_URL`,
+the Download section’s **Download server URL** field, or localStorage
+`shareware:downloadApiUrl` — YouTube/Instagram downloads need yt-dlp and
+cannot run on Workers/Pages.
 Local worker dev: `npm run worker:dev` (port 8787) — point the app at it
 with `PUBLIC_SYNC_WS_URL=ws://127.0.0.1:8787`, the `localStorage` key
 `shareware:syncWsUrl`, or the Room tab’s **Sync server URL** field.

@@ -12,6 +12,8 @@ interface ImportMetaEnv {
   readonly PUBLIC_GOOGLE_CLIENT_ID?: string;
   /** Sync WebSocket origin for split hosting, e.g. wss://shareware-sync.<account>.workers.dev (Cloudflare worker). */
   readonly PUBLIC_SYNC_WS_URL?: string;
+  /** Download server origin (Node server with yt-dlp) for static hosting, e.g. https://downloads.example.com. */
+  readonly PUBLIC_DOWNLOAD_API_URL?: string;
 }
 
 interface ImportMeta {

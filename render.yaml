@@ -1,0 +1,20 @@
+# Render Blueprint — Shareware Node server (download API with yt-dlp/ffmpeg,
+# plus Drive stream proxy and same-origin watch-party sync).
+# Deploy: connect this repo in the Render dashboard (New > Blueprint) or via
+# the Render CLI. The frontend on shareware.suvhida.com points its download
+# calls here via PUBLIC_DOWNLOAD_API_URL=https://<this-service>.onrender.com.
+services:
+  - type: web
+    name: shareware-downloads
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Optional: enables Drive API v3 media streaming (better than the
+      # public-link endpoint). Set the value in the Render dashboard.
+      - key: DRIVE_API_KEY
+        sync: false
