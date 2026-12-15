@@ -33,6 +33,7 @@ import {
   driveProxyUrl, driveThumbnailUrl, generateRoomCode, parseTimestamp, formatTime,
 } from '@/lib/drive'
 import { cn } from '@/lib/utils'
+import { configuredSyncBase, syncWsUrl } from '@/lib/syncServer'
 import type { SyncControlEvent } from '@/lib/types'
 
 const SAMPLE_HLS = 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'
@@ -124,7 +125,14 @@ export default function App() {
     const ctrl = new AbortController()
     const timer = window.setTimeout(() => ctrl.abort(), 2500)
     fetch('/api/health', { signal: ctrl.signal })
-      .then((r) => { if (!cancelled) setProxyAvailable(r.ok) })
+      // Require the JSON {ok:true} body: static hosts with SPA fallback
+      // answer /api/health with index.html (200), which is NOT the Node
+      // stream-proxy server — Drive must fall back to Google embed there.
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`)
+        const body = await r.json().catch(() => null) as { ok?: boolean } | null
+        if (!cancelled) setProxyAvailable(body?.ok === true)
+      })
       .catch(() => { if (!cancelled) setProxyAvailable(false) })
       .finally(() => window.clearTimeout(timer))
     return () => { cancelled = true; ctrl.abort() }
@@ -145,6 +153,7 @@ export default function App() {
   const [shareTime, setShareTime] = React.useState(startAt)
   const [theater, setTheater] = React.useState(false)
   const [streamError, setStreamError] = React.useState<string | null>(null)
+  const [syncUrlInput, setSyncUrlInput] = React.useState(() => configuredSyncBase() ?? '')
 
   const showToast = React.useCallback((msg: string) => {
     setToast(msg)
@@ -224,6 +233,15 @@ export default function App() {
   }, [view])
 
   const persistName = (v: string) => { setName(v); localStorage.setItem('shareware:name', v) }
+
+  const saveSyncUrl = () => {
+    const v = syncUrlInput.trim()
+    try {
+      if (v) localStorage.setItem('shareware:syncWsUrl', v)
+      else localStorage.removeItem('shareware:syncWsUrl')
+    } catch { /* storage unavailable */ }
+    window.location.reload()
+  }
 
   const enterWatch = (params: { room: string; fileId?: string | null; src?: string | null; title?: string | null; poster?: string | null }) => {
     persistName(name.trim() || 'Guest')
@@ -641,6 +659,7 @@ export default function App() {
               (Cloudflare Pages), deploy the sync worker in <code className="rounded bg-muted px-1 font-mono text-xs">cloudflare/</code> and set{' '}
               <code className="rounded bg-muted px-1 font-mono text-xs">PUBLIC_SYNC_WS_URL</code> to its <span className="font-mono">wss://</span> origin, then rebuild —
               friends will then join with chat, presence and frame-synced controls.
+              <span className="mt-1 block font-mono text-[11px] opacity-80">Trying: {syncWsUrl(room || '', name || 'Guest')} — or paste your worker URL in Room tab → Sync server URL.</span>
               {localFile && ' Note: a local file can’t be shared — upload it to Drive (Anyone-with-link) so friends can stream the same file.'}
             </p>
           </div>
@@ -820,6 +839,17 @@ export default function App() {
                       <Button variant="outline" size="sm" onClick={() => { persistName(name); showToast('Name saved — rejoin (Leave) to apply it in the room'); }}>Save</Button>
                     </div>
                     <p className="text-xs text-muted-foreground">Sync latency: {connected ? `${latencyMs} ms` : '—'} · Server: {connected ? 'connected' : 'offline'}</p>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="sync-url">Sync server URL</Label>
+                    <div className="flex gap-2">
+                      <Input id="sync-url" value={syncUrlInput} onChange={(e) => setSyncUrlInput(e.target.value)} placeholder="wss://shareware-sync.<account>.workers.dev" className="font-mono text-xs" />
+                      <Button variant="outline" onClick={saveSyncUrl}>Save</Button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Static hosting (Cloudflare Pages)? Paste your sync worker URL here — no rebuild needed, the room reloads and reconnects.
+                      Blank = same-origin server. Current: <span className="font-mono">{configuredSyncBase() ?? 'same-origin'}</span>
+                    </p>
                   </div>
                   <Button variant="destructive" className="w-full" onClick={goHome}>Leave room</Button>
                 </div>

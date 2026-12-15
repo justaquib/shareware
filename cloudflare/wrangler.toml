@@ -5,13 +5,15 @@ name = "shareware-sync"
 main = "worker.mjs"
 compatibility_date = "2024-09-01"
 workers_dev = true
+routes = [{ pattern = "shareware-sync.suvhida.com", custom_domain = true }]
 
 [durable_objects]
 bindings = [{ name = "ROOMS", class_name = "SharewareRoom" }]
 
 [[migrations]]
 tag = "v1"
-new_classes = ["SharewareRoom"]
+# sqlite-backed classes are required for Durable Objects on the free plan
+new_sqlite_classes = ["SharewareRoom"]
 
 # Optional: serve the sync worker from your own subdomain instead of
 # *.workers.dev (requires the zone to be on this Cloudflare account):

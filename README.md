@@ -24,28 +24,38 @@ link”**), hit **Create watch room**, then scan the QR code / copy the invite l
   cleanly for every file size. Without a key, the server uses Drive’s public
   `uc?export=download` endpoint and resolves the large-file interstitial.
 
-### Deploy on Cloudflare (Pages + sync Worker)
+### Deploy on Cloudflare (Workers frontend + sync Worker)
 
-Cloudflare Pages only hosts the static frontend — the watch-party WebSocket
-sync server is a separate piece. `cloudflare/` contains the same room
-protocol as a Worker + Durable Objects (one object per room):
+Cloudflare hosts the static frontend separately from the watch-party
+WebSocket sync server, so deploy both pieces:
 
 ```bash
+# 1) Sync worker (Durable Objects, one per room) — print its wss:// origin:
 npx wrangler login
-npx wrangler deploy -c cloudflare/wrangler.toml   # note the wss:// origin it prints
+npm run worker:deploy        # -> https://shareware-sync.<account>.workers.dev
+
+# 2) Frontend (Workers Static Assets, root wrangler.jsonc):
+PUBLIC_SYNC_WS_URL=wss://shareware-sync.<account>.workers.dev npm run build
+npx wrangler deploy          # -> https://shareware.<account>.workers.dev
 ```
 
-Then deploy the frontend to Pages (build command `npm run build`, output
-`dist/`) with env var `PUBLIC_SYNC_WS_URL=wss://shareware-sync.<account>.workers.dev`
-(plus `PUBLIC_GOOGLE_CLIENT_ID` if you want Drive connect) and redeploy.
-Chat, presence and synced controls (YouTube, direct files, HLS) work over the
-worker. The Drive range-stream proxy and Download Video features live in the
-Node server, so on Pages-only hosting Drive playback falls back to Google’s
-embed player (smooth playback, limited remote-control sync); run
-`npm run server` behind the same domain if you need those too.
-Local worker dev: `npx wrangler dev -c cloudflare/wrangler.toml --port 8787` —
-point the app at it with `PUBLIC_SYNC_WS_URL=ws://127.0.0.1:8787` or the
-`localStorage` key `shareware:syncWsUrl`.
+(Cloudflare Pages works too: build `npm run build` with the same
+`PUBLIC_SYNC_WS_URL` env var, output `dist/`.)
+Current production deployment (account owning `suvhida.com`):
+frontend https://shareware.suvhida.com (`routes` custom domain in
+`wrangler.jsonc`), sync `wss://shareware-sync.suvhida.com`
+(`routes` custom domain in `cloudflare/wrangler.toml`) — Worker custom
+domains require the zone and Worker to be in the same Cloudflare account,
+so deploy with the Wrangler login for that account (`npx wrangler whoami`
+to confirm). Chat, presence and synced
+controls (YouTube, direct files, HLS) work over the sync worker. The Drive
+range-stream proxy and Download Video features live in the Node server, so
+on Cloudflare-only hosting Drive playback falls back to Google’s embed
+player (smooth playback, limited remote-control sync); run `npm run server`
+behind the same domain if you need those too.
+Local worker dev: `npm run worker:dev` (port 8787) — point the app at it
+with `PUBLIC_SYNC_WS_URL=ws://127.0.0.1:8787`, the `localStorage` key
+`shareware:syncWsUrl`, or the Room tab’s **Sync server URL** field.
 
 ## Connect your Google Drive (browse & pick)
 
@@ -141,7 +151,8 @@ src/lib/syncServer.ts            Sync-server URL resolution (same-origin, PUBLIC
 src/lib/drive.ts                 Drive link parsing, stream/preview/direct URLs, room codes
 server/index.mjs                 Range-stream proxy for Drive + WS rooms + static hosting
 cloudflare/worker.mjs            Cloudflare Worker sync server (Durable Object per room, same protocol)
-cloudflare/wrangler.toml         Worker deploy config (shareware-sync)
+cloudflare/wrangler.toml         Sync worker deploy config (shareware-sync)
+wrangler.jsonc                   Frontend deploy config (Workers Static Assets, SPA fallback)
 ```
 
 ## Notes
