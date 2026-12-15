@@ -378,6 +378,21 @@ function ytdlpCommonArgs() {
   if (YTDLP_COOKIES_FILE && existsSync(YTDLP_COOKIES_FILE)) args.push('--cookies', YTDLP_COOKIES_FILE)
   return args
 }
+// YouTube aggressively bot-checks datacenter IPs ("Failed to extract any
+// player response"). The default client is tried first; on failure we retry
+// with alternate player clients that are often allowed from cloud IPs.
+// Non-YouTube sites get a single attempt (these args are youtube-only).
+function isYouTubeTarget(target) {
+  try { const h = new URL(target).hostname; return h.includes('youtube') || h === 'youtu.be' } catch { return false }
+}
+function ytClientAttempts(target) {
+  if (!isYouTubeTarget(target)) return [[]]
+  return [
+    [],
+    ['--extractor-args', 'youtube:player_client=visionos,web_safari,tv'],
+    ['--extractor-args', 'youtube:player_client=ios,mweb,android_tv'],
+  ]
+}
 const SITE_FORMAT_SELECTORS = {
   '720': 'bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/bv*[height<=720]+ba/best[height<=720]/best',
   '1080': 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/best[height<=1080]/best',
@@ -396,29 +411,44 @@ function lastYtdlpError(stderrText) {
   const pick = errLines[errLines.length - 1] || lines[lines.length - 1] || 'yt-dlp failed'
   return pick.replace(/^ERROR:\s*/i, '').slice(0, 300)
 }
-function runYtdlpJson(target) {
+function runYtdlpJsonOnce(target, extraArgs) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(YTDLP_BIN, ['-j', ...ytdlpCommonArgs(), '--', target], { stdio: ['ignore', 'pipe', 'pipe'] })
+    const proc = spawn(YTDLP_BIN, ['-j', ...ytdlpCommonArgs(), ...(extraArgs || []), '--', target], { stdio: ['ignore', 'pipe', 'pipe'] })
     let out = ''
     let err = ''
     let done = false
-    const timer = setTimeout(() => { if (!done) { done = true; proc.kill('SIGTERM'); reject(new Error('yt-dlp timed out while reading the page. Try again.')) } }, 90_000)
+    const fail = (e) => { if (!done) { done = true; clearTimeout(timer); e.stderrText = err; reject(e) } }
+    const timer = setTimeout(() => { if (!done) { done = true; proc.kill('SIGTERM'); const e = new Error('yt-dlp timed out while reading the page. Try again.'); e.stderrText = err; reject(e) } }, 90_000)
     proc.stdout.on('data', (c) => { out += c; if (out.length > 25_000_000) { proc.kill('SIGTERM') } })
     proc.stderr.on('data', (c) => { err += c })
-    proc.on('error', (e) => {
-      if (done) return
-      done = true
-      clearTimeout(timer)
-      reject(e.code === 'ENOENT' ? new Error('YTDLP_MISSING') : e)
-    })
+    proc.on('error', (e) => fail(e.code === 'ENOENT' ? new Error('YTDLP_MISSING') : e))
     proc.on('close', (code) => {
       if (done) return
-      done = true
-      clearTimeout(timer)
-      if (code !== 0) return reject(new Error(lastYtdlpError(err)))
-      try { resolve(JSON.parse(out)) } catch { reject(new Error('Could not parse video info from that page.')) }
+      if (code !== 0) return fail(new Error(lastYtdlpError(err)))
+      try { done = true; clearTimeout(timer); resolve(JSON.parse(out)) } catch { fail(new Error('Could not parse video info from that page.')) }
     })
   })
+}
+// Tries each player-client attempt until one returns downloadable formats
+// (a client can "succeed" yet return only storyboards — keep falling back).
+async function runYtdlpJson(target) {
+  const attempts = ytClientAttempts(target)
+  let lastError = null
+  let lastInfo = null
+  for (let i = 0; i < attempts.length; i++) {
+    try {
+      const info = await runYtdlpJsonOnce(target, attempts[i])
+      if (siteFormatOptions(info.formats).length) return info
+      lastInfo = info
+    } catch (e) {
+      if (e.message === 'YTDLP_MISSING') throw e
+      lastError = e
+      console.error(`[shareware] yt-dlp info attempt ${i + 1}/${attempts.length} failed for ${target}: ${e.message}`)
+      if (e.stderrText) console.error(String(e.stderrText).slice(-2000))
+    }
+  }
+  if (lastInfo) return lastInfo
+  throw lastError || new Error('yt-dlp failed')
 }
 function sitePlatformLabel(hostname, extractor) {
   const h = (hostname || '').replace(/^www\./, '')
@@ -544,28 +574,34 @@ async function handleDownloadSite(req, res, url) {
   try {
     tmpDir = await mkdtemp(join(tmpdir(), 'shareware-dl-'))
     const outTemplate = join(tmpDir, 'media.%(ext)s')
-    const args = ['--no-progress', ...ytdlpCommonArgs(), '-f', SITE_FORMAT_SELECTORS[formatId], '-o', outTemplate]
-    if (isAudio) args.push('-x', '--audio-format', audioFormat)
-    else args.push('--merge-output-format', 'mp4')
-    args.push('--', target)
-    proc = spawn(YTDLP_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'] })
     let errText = ''
-    proc.stderr.on('data', (c) => { errText += c; if (errText.length > 200_000) errText = errText.slice(-100_000) })
-    const exitCode = await new Promise((resolve, reject) => {
-      proc.on('error', (e) => reject(e))
-      proc.on('close', (code) => resolve(code))
-    })
-    if (clientGone) return
-    if (exitCode !== 0) {
-      await cleanup()
-      release()
-      return json(res, 502, { error: `yt-dlp couldn't download that: ${lastYtdlpError(errText)}` })
+    let produced = []
+    const attempts = ytClientAttempts(target)
+    for (let i = 0; i < attempts.length; i++) {
+      if (clientGone) return
+      for (const f of await readdir(tmpDir)) { try { await rm(join(tmpDir, f), { force: true }) } catch { /* noop */ } }
+      const args = ['--no-progress', ...ytdlpCommonArgs(), ...attempts[i], '-f', SITE_FORMAT_SELECTORS[formatId], '-o', outTemplate]
+      if (isAudio) args.push('-x', '--audio-format', audioFormat)
+      else args.push('--merge-output-format', 'mp4')
+      args.push('--', target)
+      proc = spawn(YTDLP_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+      errText = ''
+      proc.stderr.on('data', (c) => { errText += c; if (errText.length > 200_000) errText = errText.slice(-100_000) })
+      const exitCode = await new Promise((resolve, reject) => {
+        proc.on('error', (e) => reject(e))
+        proc.on('close', (code) => resolve(code))
+      })
+      if (clientGone) return
+      produced = (await readdir(tmpDir)).filter((f) => f.startsWith('media.') && !f.endsWith('.part'))
+      if (exitCode === 0 && produced.length) break
+      console.error(`[shareware] yt-dlp download attempt ${i + 1}/${attempts.length} failed for ${target}: ${lastYtdlpError(errText)}`)
+      if (errText) console.error(String(errText).slice(-2000))
     }
-    const produced = (await readdir(tmpDir)).filter((f) => f.startsWith('media.'))
+    if (clientGone) return
     if (!produced.length) {
       await cleanup()
       release()
-      return json(res, 502, { error: `yt-dlp finished but produced no file: ${lastYtdlpError(errText)}` })
+      return json(res, 502, { error: `yt-dlp couldn't download that: ${lastYtdlpError(errText)}` })
     }
     // Prefer the final merged/extracted extension; ignore partial (.part) files.
     let finalName = produced.find((f) => !f.endsWith('.part')) || produced[0]
